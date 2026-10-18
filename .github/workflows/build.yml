@@ -1,0 +1,69 @@
+name: Build CV
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# No token scope by default: each job asks for what it needs.
+permissions: {}
+
+# A run waits for the one in progress (a newer push replaces a waiting one), so
+# two quick pushes cannot leave the older PDF on `latest`. Not
+# cancel-in-progress: a cancel between the release job's delete and create
+# would leave no `latest` release at all.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Third-party action: it only ever sees a read-only token.
+      - name: Install Tectonic
+        uses: wtfjoke/setup-tectonic@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compile CV
+        run: tectonic cv.tex
+
+      - name: Verify PDF was produced
+        run: test -s cv.pdf
+
+      - name: Hand the PDF to the release job
+        uses: actions/upload-artifact@v7
+        with:
+          name: cv
+          path: cv.pdf
+          retention-days: 1
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # The only job with a write token, and it runs no third-party code.
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: cv
+
+      # Delete first, tag included: main is one amended commit, so a surviving
+      # `latest` tag would keep the previous version of the CV reachable.
+      - name: Replace the 'latest' release
+        run: |
+          gh release delete latest -y --cleanup-tag || true
+          gh release create latest cv.pdf --title "Latest CV" --target "$GITHUB_SHA" --latest \
+            --notes "Automatically built from commit $GITHUB_SHA."
